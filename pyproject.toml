@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "g1-studio"
 version = "0.1.0"
-description = "Пульт для Unitree G1 в Isaac Sim: камера с YOLO, чат с Qwen, ручное управление"
+description = "Пульт для Unitree G1: Isaac Sim, MuJoCo и настоящий робот — камера с YOLO, чат с Qwen, ручное управление"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-only"
 authors = [{ name = "G1 Studio contributors" }]
-keywords = ["unitree", "g1", "isaac-sim", "robotics", "yolo", "qwen"]
+keywords = ["unitree", "g1", "isaac-sim", "real-robot", "robotics", "yolo", "qwen"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",

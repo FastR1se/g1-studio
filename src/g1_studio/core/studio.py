@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from g1_studio.config import Config, restart_needed
 from g1_studio.core.controller import Controller
-from g1_studio.core.link import DryLink, LinkUnavailable, SimLink
+from g1_studio.core.link import DryLink, LinkUnavailable, RealLink, SimLink, real_setup_notes
 from g1_studio.core.planner import STOP_WORDS, LLMError, QwenPlanner, Step, validate_plan
 from g1_studio.logs import SIM_OUT
 from g1_studio.sim import scene
@@ -44,6 +44,7 @@ class Studio:
         self.on_event = on_event
         self.link = None
         self.link_note = ""
+        self._link_real = cfg.is_real
         self.camera = None
         self.camera_note = ""
         self.yolo_note = ""
@@ -71,30 +72,71 @@ class Studio:
     def start(self) -> None:
         self._connect_link()
         self._connect_camera()
-        self.controller = Controller(self.link, self.camera, self.cfg.robot.sim_speed,
+        self.controller = Controller(self.link, self.camera, self._speed(),
                                      on_event=lambda kind, data: self.emit(kind, **data))
         self._make_planner()
         threading.Thread(target=self._qwen_loop, name="qwen-check", daemon=True).start()
 
+    def _is_real(self) -> bool:
+        """Режим реального робота по факту подключения, а не только по настройкам.
+
+        Если связь не поднялась, остаётся режим, с которым пытались подключиться:
+        так окно не предложит запустить сим вместо недоступного робота.
+        """
+        return self._link_real
+
+    def _speed(self) -> float:
+        """Реальный робот всегда идёт в реальном времени — поправка на скорость сима не нужна."""
+        return 1.0 if self._is_real() else self.cfg.robot.sim_speed
+
     def _connect_link(self) -> None:
+        self._link_real = self.cfg.is_real
         if self.dry:
-            self.link, self.link_note = DryLink("режим без сима"), "режим без сима (--dry)"
+            self.link, self.link_note = DryLink("режим без робота"), "режим без робота (--dry)"
             return
         try:
             d = self.cfg.dds
-            self.link = SimLink(d.domain, d.interface or None, d.quat_order)
-            self.link_note = ""
-            log.info("DDS: domain %s, жду rt/lowstate", self.link.domain)
+            if self.cfg.is_real:
+                self.link = RealLink(d.domain, d.interface or None, d.quat_order)
+                self.link_note = ""
+                log.info("DDS: реальный G1, domain %s, интерфейс %s, жду rt/lowstate",
+                         self.link.domain, d.interface or "по умолчанию")
+                for note in real_setup_notes(self.cfg):
+                    log.warning("реальный G1: %s", note)
+            else:
+                self.link = SimLink(d.domain, d.interface or None, d.quat_order)
+                self.link_note = ""
+                log.info("DDS: domain %s, жду rt/lowstate", self.link.domain)
         except LinkUnavailable as e:
             self.link, self.link_note = DryLink(str(e)), str(e)
             log.warning("DDS недоступен: %s", e)
+        except Exception as e:                     # несовместимый SDK, кривой интерфейс и т. п.
+            self.link, self.link_note = DryLink(str(e)), str(e)
+            log.exception("DDS не поднялся")
+
+    def reconnect(self) -> None:
+        """Заново подключиться к роботу (DDS) и камере, не перезапуская приложение."""
+        if self.controller is not None:
+            self.controller.stop()
+        old = self.link
+        self._connect_link()
+        if self.controller is not None:
+            self.controller.link = self.link
+            self.controller.heights = getattr(self.link, "heights", True)
+            self.controller.sim_speed = self._speed()
+        self._connect_camera()
+        self.check_qwen()
+        if old is not None and old is not self.link:
+            old.close()
+        log.info("Переподключился: %s, камера %s", self.link.kind,
+                 self.camera.address if self.camera is not None else "выключена")
 
     def _connect_camera(self) -> None:
         if self.camera is not None:
             self.camera.close()
             self.camera = None
         if not self.cfg.camera.enabled or self.dry:
-            self.camera_note = "камера выключена" if not self.dry else "режим без сима"
+            self.camera_note = "камера выключена" if not self.dry else "режим без робота"
             return
         try:
             from g1_studio.vision.stream import CameraStream
@@ -155,7 +197,6 @@ class Studio:
         changed = self.cfg.diff(new)
         if not changed:
             return set()
-        old = self.cfg
         self.cfg = new
         keys = {f"{s}.{k}" for s, k in changed}
         log.info("Настройки изменены: %s", ", ".join(sorted(keys)))
@@ -169,14 +210,13 @@ class Studio:
             else:
                 self.camera.set_yolo(self._load_yolo())
         if self.controller is not None:
-            self.controller.sim_speed = new.robot.sim_speed
-        if isinstance(self.link, SimLink):
-            self.link.quat_order = new.dds.quat_order
+            self.controller.sim_speed = self._speed()
+        if self.link is not None and hasattr(self.link, "quat_order"):
+            from g1_studio.core.link import quat_order_for
+            self.link.quat_order = quat_order_for(new.dds.quat_order, self._is_real())
         need = restart_needed(changed)
-        if "sim" in need and not self.sim.running:
+        if "sim" in need and (not self.sim.running or new.is_real):
             need.discard("sim")
-        if "app" in need and old.dds.domain == new.dds.domain and old.dds.interface == new.dds.interface:
-            need.discard("app")
         return need
 
     def save_config(self) -> None:
@@ -241,6 +281,9 @@ class Studio:
     # Процесс сима
     # ------------------------------------------------------------------
     def start_sim(self) -> None:
+        if self.cfg.is_real or self._is_real():
+            raise SimError("включён режим реального робота — симулятор не запускается. "
+                           "Переключи «Робот → С чем работать» на sim и перезапусти приложение")
         ext = find_external_sim()
         if ext and not self.sim.running:
             raise SimError(f"сим уже запущен вне приложения (pid {ext}) — к нему можно просто подключиться")
@@ -295,9 +338,12 @@ class Studio:
     def status(self) -> dict:
         link, cam, ctl = self.link, self.camera, self.controller
         yaw = link.yaw() if link else None
+        real = self._is_real()
         st = {
+            "real": real,
             "link_kind": link.kind if link else "—",
             "link_note": self.link_note,
+            "link_error": link.error() if link and hasattr(link, "error") else "",
             "state_age": link.state_age() if link else float("inf"),
             "state_rate": link.state_rate() if link else 0.0,
             "yaw_deg": None if yaw is None else round(yaw * 57.29578, 1),
@@ -315,7 +361,7 @@ class Studio:
             "sim_running": self.sim.running,
             "sim_pid": self.sim.pid if self.sim.running else None,
             "sim_uptime": self.sim.uptime(),
-            "sim_external": self.external_sim_pid(),
+            "sim_external": None if real else self.external_sim_pid(),
             "tool_running": self.tool.running,
         }
         st.update(ctl.status() if ctl else {"mode": "idle", "step": "", "cmd": [0, 0, 0, 0.8],
@@ -327,6 +373,11 @@ class Studio:
         self._qwen_wake.set()
         if self.controller is not None:
             self.controller.shutdown()
+        if self.link is not None and hasattr(self.link, "close"):
+            try:
+                self.link.close()
+            except Exception:
+                pass
         if self.camera is not None:
             self.camera.close()
         if self.tool.running:

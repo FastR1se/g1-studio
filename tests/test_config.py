@@ -26,7 +26,7 @@ def test_bad_values_fall_back(tmp_path, caplog):
     p.write_text('[dds]\ndomain = "один"\nquat_order = "zyx"\n[yolo]\nconf = 5.0\nthreads = 2\n'
                  '[nope]\nx = 1\n[ui]\nunknown = 1\n', encoding="utf-8")
     cfg = Config.load(p)
-    assert cfg.dds.domain == 1 and cfg.dds.quat_order == "xyzw"
+    assert cfg.dds.domain == 1 and cfg.dds.quat_order == "auto"
     assert cfg.yolo.conf == 0.35 and cfg.yolo.threads == 2
     assert "неизвестный раздел" in caplog.text and "неизвестное поле" in caplog.text
 
@@ -51,6 +51,25 @@ def test_restart_needed():
     assert restart_needed(a.diff(b)) == {"sim"}
     b.dds.domain = 0
     assert restart_needed(a.diff(b)) == {"sim", "app"}
+
+
+def test_real_mode_switch_needs_restart():
+    a = Config()
+    b = a.copy()
+    b.robot.mode = "real"
+    assert b.is_real and not a.is_real
+    assert restart_needed(a.diff(b)) == {"app"}
+
+
+def test_real_setup_notes():
+    from g1_studio.core.link import real_setup_notes
+    cfg = Config()
+    cfg.robot.mode = "real"
+    cfg.camera.host = "192.168.123.164"
+    cfg.dds.interface, cfg.dds.quat_order = "wlp2s0", "wxyz"
+    assert real_setup_notes(cfg) == ["dds.domain = 0 — у настоящего G1 domain 0"]
+    cfg.dds.domain = 0
+    assert real_setup_notes(cfg) == []
 
 
 def test_api_key_from_env(monkeypatch):

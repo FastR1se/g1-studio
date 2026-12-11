@@ -87,6 +87,9 @@ class DrivePanel(QWidget):
         self.h.valueChanged.connect(self._height)
         squat.clicked.connect(lambda: self.h.setValue(50))
         stand.clicked.connect(lambda: self.h.setValue(80))
+        if studio.controller is not None and not studio.controller.heights:
+            height.setEnabled(False)
+            height.setToolTip("На реальном G1 высоту корпуса меняет штатный пульт Unitree, а не приложение")
 
         self.state = QLabel("")
         lay = QVBoxLayout(self)

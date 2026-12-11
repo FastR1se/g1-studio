@@ -48,7 +48,7 @@ def window(app, fake_llm, sim_repo):
 def test_window_builds(app, window):
     pump(app, 0.5)
     assert window.tabs.count() == 4
-    assert "без сима" in window.status.dds.text()
+    assert "без робота" in window.status.dds.text()
 
 
 def test_chat_runs_plan(app, window, fake_llm):

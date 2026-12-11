@@ -1,12 +1,14 @@
 """Команда g1-studio.
 
   g1-studio                 окно (по умолчанию)
-  g1-studio --dry           окно без сима: проверить интерфейс и планы Qwen
+  g1-studio --real          окно для настоящего G1 (domain 0, интерфейс робота подбирается сам)
+  g1-studio --dry           окно без робота: проверить интерфейс и планы Qwen
   g1-studio chat            чат с Qwen в терминале
   g1-studio vision          что видит робот: окно OpenCV или кадры в папку (--save)
   g1-studio scene ...       мяч и предметы в сцене: status | ball on/off | objects on/off | find
   g1-studio sim             запустить сим в этом терминале (по настройкам); --print — только показать команду
   g1-studio bench           MuJoCo-стенд вместо Isaac Sim (нужен pip install mujoco)
+  g1-studio --real doctor   проверить подключение к настоящему G1 (флаг — до команды)
   g1-studio doctor          проверить, всё ли на месте
   g1-studio config          где файл настроек; --show — показать его
 """
@@ -24,11 +26,20 @@ from g1_studio.config import Config
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="g1-studio", description=f"{APP_NAME} — пульт для Unitree G1 в Isaac Sim",
-                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    p = argparse.ArgumentParser(prog="g1-studio", description=f"{APP_NAME} — пульт для Unitree G1: Isaac Sim, "
+                                "MuJoCo-стенд и настоящий робот", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog=__doc__)
     p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     p.add_argument("--config", help="другой файл настроек (по умолчанию ~/.config/g1-studio/config.toml)")
-    p.add_argument("--dry", action="store_true", help="без сима: команды никуда не отправляются")
+    p.add_argument("--dry", action="store_true", help="без робота: команды никуда не отправляются")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--real", action="store_true", help="настоящий G1 (перекрывает robot.mode; domain 0 и "
+                                                        "интерфейс робота подберутся сами)")
+    g.add_argument("--sim", action="store_true", help="симулятор (перекрывает robot.mode)")
+    p.add_argument("--interface", help="сетевой интерфейс DDS, например wlp2s0 (только на этот запуск)")
+    p.add_argument("--domain", type=int, help="DDS domain, у реального G1 — 0 (только на этот запуск)")
+    p.add_argument("--camera-host", help="адрес камеры ZMQ: IP робота или 127.0.0.1 (только на этот запуск)")
+    p.add_argument("--camera-port", type=int, help="порт камеры ZMQ (только на этот запуск)")
     p.add_argument("-v", "--verbose", action="store_true", help="подробный лог в терминал")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("gui", help="окно (по умолчанию)")
@@ -51,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = a.cmd or "gui"
     logs.setup(verbose=a.verbose, console=cmd != "gui" or a.verbose)
     cfg = Config.load(a.config)
+    _apply_overrides(cfg, a)
 
     if cmd == "gui":
         from g1_studio.gui.app import run
@@ -72,9 +84,56 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "config":
         print(cfg.path)
         if a.show:
-            print(cfg.path.read_text(encoding="utf-8") if cfg.path.is_file() else cfg.to_toml())
+            overridden = a.real or a.sim or a.interface is not None or a.domain is not None \
+                or a.camera_host is not None or a.camera_port is not None
+            print(cfg.to_toml() if overridden or not cfg.path.is_file()
+                  else cfg.path.read_text(encoding="utf-8"))
         return 0
     return 2
+
+
+def _apply_overrides(cfg: Config, a) -> None:
+    """Разовые перекрытия из командной строки (--real/--sim/--interface/--domain)."""
+    log = logging.getLogger("g1studio")
+    if a.real:
+        cfg.robot.mode = "real"
+        if a.domain is None and cfg.dds.domain == 1:       # типичный сим-дефолт
+            cfg.dds.domain = 0
+        if not cfg.dds.interface and a.interface is None:
+            from g1_studio.net import robot_interfaces
+            found = robot_interfaces()
+            if len(found) == 1:
+                cfg.dds.interface = found[0]
+                log.info("Реальный G1: использую интерфейс %s (192.168.123.x)", found[0])
+            elif not found:
+                log.warning("Реальный G1: не вижу интерфейса в сети 192.168.123.x — укажи --interface")
+    if a.sim:
+        cfg.robot.mode = "sim"
+        if a.domain is None and cfg.dds.domain == 0:       # вернулись из режима реального робота
+            cfg.dds.domain = 1
+            log.info("Симулятор: domain 1 (сим Unitree)")
+        if a.interface is None and cfg.dds.interface:
+            from g1_studio.net import robot_interfaces
+            if cfg.dds.interface in robot_interfaces():
+                cfg.dds.interface = ""                      # интерфейс робота симу не нужен
+        if a.camera_host is None and cfg.camera.host.strip() == "192.168.123.164":
+            cfg.camera.host = "127.0.0.1"
+            log.info("Симулятор: камера — 127.0.0.1:%s", cfg.camera.port)
+    if a.interface is not None:
+        cfg.dds.interface = a.interface
+    if a.domain is not None:
+        cfg.dds.domain = a.domain
+    if a.real and a.camera_host is None and cfg.camera.host.strip() in ("", "127.0.0.1", "localhost"):
+        cfg.camera.host = "192.168.123.164"           # штатный адрес G1; image server — на нём
+        log.info("Реальный G1: камера — 192.168.123.164:%s (можно поменять --camera-host)", cfg.camera.port)
+    if a.camera_host is not None:
+        cfg.camera.host = a.camera_host
+    if a.camera_port is not None:
+        cfg.camera.port = a.camera_port
+    if cfg.is_real:
+        from g1_studio.core.link import real_setup_notes
+        for note in real_setup_notes(cfg):
+            log.warning("реальный G1: %s", note)
 
 
 # ----------------------------------------------------------------------------
@@ -103,8 +162,9 @@ def chat(cfg: Config, dry: bool) -> int:
             break
         time.sleep(0.1)
     yaw = studio.link.yaw()
-    print(f"✓ Связь с симом есть, курс {math.degrees(yaw):.0f}°" if yaw is not None
-          else "! Не вижу rt/lowstate: сим запущен? Повороты будут по времени, а не по IMU.")
+    where = "роботом" if cfg.is_real else "симом"
+    print(f"✓ Связь с {where} есть, курс {math.degrees(yaw):.0f}°" if yaw is not None
+          else f"! Не вижу rt/lowstate: {where} запущен и в сети? Повороты будут по времени, а не по IMU.")
     if studio.yolo_note:
         print(("✓ " if studio.camera and studio.camera.yolo else "! ") + studio.yolo_note)
     print(f"Qwen: {cfg.qwen.model}. Пиши команды по-русски. «стоп» — остановка, «q» — выход.")
@@ -144,7 +204,7 @@ def vision(cfg: Config, save: str | None, no_yolo: bool) -> int:
         yolo, msg = load_yolo(cfg.yolo.model, cfg.yolo.conf, cfg.yolo.threads)
         print(("✓ " if yolo else "! ") + msg)
     cam = CameraStream(cfg.camera.host, cfg.camera.port, yolo=yolo)
-    print(f"Жду кадры с {cam.address} (сим запущен с --enable_cameras?) …")
+    print(f"Жду кадры с {cam.address} (сим — с --enable_cameras, реальный G1 — с image server) …")
     try:
         while not cam.alive():
             time.sleep(0.2)

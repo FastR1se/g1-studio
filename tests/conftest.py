@@ -77,6 +77,7 @@ class FakeLink:
         self.imu = imu
         self.speed = speed
         self.sent: list[tuple] = []
+        self.stopped = 0
         self._yaw = 0.0
         self._wz = 0.0
         self._t = time.monotonic()
@@ -90,6 +91,9 @@ class FakeLink:
         self._yaw += self._wz * dt
         self.x += vx * dt
         self.sent.append((vx, vy, wz, h))
+
+    def stop(self):
+        self.stopped += 1
 
     def yaw(self):
         return math.atan2(math.sin(self._yaw), math.cos(self._yaw)) if self.imu else None

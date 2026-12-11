@@ -59,15 +59,17 @@ class SimCfg:
 class DdsCfg:
     domain: int = F(1, "DDS domain", "в симе Unitree — 1, на реальном роботе — 0", minimum=0, maximum=232,
                     restart="app")
-    interface: str = F("", "Сетевой интерфейс DDS", "пусто — по умолчанию (для сима так и надо)", restart="app")
-    quat_order: str = F("xyzw", "Порядок кватерниона IMU", "сим Unitree — xyzw, реальный G1 — wxyz",
-                        choices=["xyzw", "wxyz"])
+    interface: str = F("", "Сетевой интерфейс DDS", "пусто — по умолчанию (для сима так и надо). На реальном "
+                       "роботе укажи интерфейс, смотрящий в сеть G1 — например wlp2s0", restart="app")
+    quat_order: str = F("auto", "Порядок кватерниона IMU", "auto — по типу подключения (сим xyzw, реальный G1 wxyz)",
+                        choices=["auto", "xyzw", "wxyz"])
 
 
 @dataclass
 class CameraCfg:
     enabled: bool = F(True, "Камера включена")
-    host: str = F("127.0.0.1", "Адрес камеры (ZMQ)")
+    host: str = F("127.0.0.1", "Адрес камеры (ZMQ)", "сим — 127.0.0.1; реальный G1 — IP робота, обычно "
+                   "192.168.123.164 (на нём должен работать image server / teleimager)")
     port: int = F(55555, "Порт камеры", minimum=1, maximum=65535)
 
 
@@ -95,8 +97,11 @@ class QwenCfg:
 
 @dataclass
 class RobotCfg:
+    mode: str = F("sim", "С чем работать", "sim — Isaac Sim или MuJoCo-стенд; real — настоящий G1 по сети DDS",
+                  choices=["sim", "real"], restart="app")
     sim_speed: float = F(1.0, "Скорость сима (× реального времени)",
-                         "если сим идёт медленнее, шаги «на N метров» короче; приложение подскажет значение",
+                         "если сим идёт медленнее, шаги «на N метров» короче; приложение подскажет значение. "
+                         "На реальном роботе всегда 1.0",
                          minimum=0.1, maximum=1.5)
     manual_speed: float = F(0.5, "Ручное: скорость вперёд, м/с", minimum=0.1, maximum=1.0)
     manual_strafe: float = F(0.3, "Ручное: скорость вбок, м/с", minimum=0.1, maximum=0.5)
@@ -218,6 +223,11 @@ class Config:
         return changed
 
     # --- удобства ---
+    @property
+    def is_real(self) -> bool:
+        """Работаем с настоящим роботом, а не с симулятором."""
+        return self.robot.mode == "real"
+
     @property
     def sim_repo(self) -> Path:
         return Path(self.sim.repo).expanduser()

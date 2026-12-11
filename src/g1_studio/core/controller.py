@@ -43,6 +43,7 @@ class Controller:
                  on_event: Callable[[str, dict], None] | None = None):
         self.link = link
         self.camera = camera            # vision.CameraStream или None
+        self.heights = getattr(link, "heights", True)   # реальный G1 высоту меняет пультом
         # Скорость сима относительно реального времени. Ходьба «по времени» считает в секундах
         # настенных часов: если Isaac Sim идёт в 0.6×, робот без поправки пройдёт 60% расстояния.
         self.sim_speed = sim_speed
@@ -57,6 +58,7 @@ class Controller:
         self._cancel = threading.Event()
         self._worker: threading.Thread | None = None
         self._warned_no_imu = False
+        self._warned_no_height = False
         self.current_step = ""
         self.mode = "idle"              # idle | plan | manual
         self._pub_thread = threading.Thread(target=self._publish_loop, name="cmd-100hz", daemon=True)
@@ -121,7 +123,18 @@ class Controller:
         self.stop()
         with self._lock:
             self.cmd[0] = self.cmd[1] = self.cmd[2] = 0.0
+        self._link_stop()
         self._warn("■ аварийная остановка")
+
+    def _link_stop(self) -> None:
+        """Попросить у связи немедленную нулевую скорость, не ожидая цикла 100 Гц."""
+        fn = getattr(self.link, "stop", None)
+        if fn is None:
+            return
+        try:
+            fn()
+        except Exception as e:
+            log.error("не удалось остановить робота: %s", e)
 
     def run(self, steps: list[Step]) -> None:
         """Выполнить план в фоне. Новый план прерывает текущий."""
@@ -142,11 +155,17 @@ class Controller:
         self._set_vel(vx, vy, wz)
 
     def set_height(self, h: float) -> None:
+        if not self.heights:
+            if not self._warned_no_height:
+                self._warn("высота корпуса на реальном G1 не меняется приложением — используй пульт Unitree")
+                self._warned_no_height = True
+            return
         self._set_height(min(max(h, H_MIN), H_MAX))
 
     def shutdown(self) -> None:
         self.stop()
         time.sleep(0.6)          # дать поток нулевых команд, чтобы робот плавно встал
+        self._link_stop()
         self._alive = False
         self._pub_thread.join(timeout=1)
 
@@ -159,7 +178,7 @@ class Controller:
         with self._lock:
             cmd, tgt = list(self.cmd), list(self.target)
         return {"mode": "plan" if self.busy() else self.mode, "step": self.current_step if self.busy() else "",
-                "cmd": cmd, "target": tgt, "sim_speed_est": self.sim_speed_estimate()}
+                "cmd": cmd, "target": tgt, "sim_speed_est": self.sim_speed_estimate(), "heights": self.heights}
 
     # --- шаги ---
     def _execute(self, steps: list[Step], cancel: threading.Event) -> None:
@@ -285,6 +304,9 @@ class Controller:
         return not cancel.is_set()
 
     def _do_height(self, s: Step, cancel) -> bool:
+        if not self.heights:
+            self._warn("высота корпуса на реальном G1 не меняется приложением — используй пульт Unitree")
+            return True
         self._set_height(s.value)
         return not cancel.wait(1.5)
 

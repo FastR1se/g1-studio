@@ -99,6 +99,7 @@ def test_emergency_stop_zeroes_now(fake_link, events):
     assert ctl.cmd[0] > 0.3
     ctl.emergency_stop()
     assert ctl.cmd[0] == 0.0 and ctl.target[0] == 0.0
+    assert fake_link.stopped >= 1                    # реальному G1 — немедленная нулевая скорость
     ctl.shutdown()
 
 
@@ -107,6 +108,19 @@ def test_height_clamped(fake_link, events):
     ctl.set_height(0.1)
     assert ctl.target[3] == 0.3
     ctl.shutdown()
+
+
+def test_real_robot_height_is_ignored(events):
+    link = FakeLink()
+    link.heights = False                              # как у RealLink
+    ctl = make(link, events)
+    ctl.set_height(0.5)
+    assert ctl.target[3] == 0.8                       # высоту не трогаем
+    assert any(k == "warn" and "пульт" in d["text"] for k, d in events)
+    ctl.run([Step("height", 0.5)])
+    wait_idle(ctl)
+    ctl.shutdown()
+    assert events[-1][1]["ok"] is True               # план продолжается, но с предупреждением
 
 
 def test_vision_without_camera(fake_link, events):

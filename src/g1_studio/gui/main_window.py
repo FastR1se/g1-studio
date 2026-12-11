@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
 
         self.status.apply_sim_speed.connect(self.apply_sim_speed)
         self.scene.restart_sim.connect(self.restart_sim)
+        self._apply_connection_ui()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(500)
@@ -118,17 +119,40 @@ class MainWindow(QMainWindow):
         about = self.menuBar().addMenu("Справка")
         about.addAction("О программе", self.about)
 
+    def _apply_connection_ui(self) -> None:
+        """Кнопки и вкладки под режим: сим или настоящий робот."""
+        real = self.studio.cfg.is_real
+        self.act_start.setEnabled(not real)
+        self.act_stop.setEnabled(False)
+        self.act_start.setToolTip("Включён реальный робот — сим не запускается. Переключи «Робот → С чем работать» "
+                                  "на sim" if real else "Запустить Isaac Sim (или MuJoCo-стенд) по настройкам")
+        idx = self.tabs.indexOf(self.scene)
+        self.tabs.setTabEnabled(idx, not real)
+        self.tabs.setTabToolTip(idx, "Сцена относится к симулятору — на реальном роботе недоступна" if real else "")
+        if real:
+            self.act_reconnect.setToolTip("Переподключиться к роботу и камере (DDS, rt/lowstate)")
+        else:
+            self.act_reconnect.setToolTip("Камера и Qwen заново. Сим, запущенный в терминале, подхватывается сам.")
+
     # ------------------------------------------------------------------
     def tick(self) -> None:
         st = self.studio.status()
         self.status.update_status(st, self.studio.cfg)
+        real = st.get("real", False)
         running = st["sim_running"]
-        self.act_start.setEnabled(not running)
-        self.act_stop.setEnabled(running)
-        self.scene.restart_btn.setVisible(running)
-        bits = [f"Сим: {'работает' if st['state_age'] < 1 else 'нет связи'}",
-                f"камера {st['camera_fps']:.0f} к/с" if st["camera_alive"] else "камера: нет кадров",
-                "Qwen ✓" if st["qwen_ok"] else "Qwen ✗"]
+        no_sim = real or self.studio.cfg.is_real      # режим мог быть переключён, но ещё не применён
+        self.act_start.setEnabled(not no_sim and not running)
+        self.act_stop.setEnabled(not no_sim and running)
+        self.scene.restart_btn.setVisible(running and not no_sim)
+        if real:
+            link = "робот на связи" if st["state_age"] < 1 else "нет rt/lowstate"
+            bits = [f"Реальный G1: {link}",
+                    f"камера {st['camera_fps']:.0f} к/с" if st["camera_alive"] else "камера: нет кадров",
+                    "Qwen ✓" if st["qwen_ok"] else "Qwen ✗"]
+        else:
+            bits = [f"Сим: {'работает' if st['state_age'] < 1 else 'нет связи'}",
+                    f"камера {st['camera_fps']:.0f} к/с" if st["camera_alive"] else "камера: нет кадров",
+                    "Qwen ✓" if st["qwen_ok"] else "Qwen ✗"]
         self.status_line.setText("   ·   ".join(bits))
 
     def on_event(self, kind: str, data: dict) -> None:
@@ -177,10 +201,9 @@ class MainWindow(QMainWindow):
         self.start_sim()
 
     def reconnect(self) -> None:
-        self.studio._connect_camera()
-        self.studio.check_qwen()
+        self.studio.reconnect()
         self.camera.sync_from_config()
-        log.info("Переподключился: камера %s", self.studio.camera.address if self.studio.camera else "выключена")
+        self.camera.set_fps(self.studio.cfg.ui.camera_fps)
 
     def emergency_stop(self) -> None:
         self.drive.release_all()
@@ -197,22 +220,30 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.studio.cfg, self)
         if dlg.exec() != SettingsDialog.Accepted:
             return
-        need = self.studio.apply_config(dlg.result_config())
+        new = dlg.result_config()
+        if new.is_real:
+            from g1_studio.core.link import real_setup_notes
+            notes = real_setup_notes(new)
+            if notes:
+                QMessageBox.warning(self, "Реальный G1",
+                                    "Проверь настройки подключения:\n\n• " + "\n• ".join(notes))
+        need = self.studio.apply_config(new)
         self.studio.save_config()
         self.camera.sync_from_config()
         self.camera.set_fps(self.studio.cfg.ui.camera_fps)
         self.scene.refresh()
+        self._apply_connection_ui()
         if "sim" in need:
             if QMessageBox.question(self, "Настройки", "Часть настроек вступит в силу после перезапуска сима. "
                                     "Перезапустить сейчас?") == QMessageBox.Yes:
                 self.restart_sim()
         if "app" in need:
-            QMessageBox.information(self, "Настройки", "Смена DDS domain/интерфейса вступит в силу после "
-                                    "перезапуска G1 Studio.")
+            QMessageBox.information(self, "Настройки", "Смена режима (сим/реальный робот), DDS domain или "
+                                    "интерфейса вступит в силу после перезапуска G1 Studio.")
 
     def about(self) -> None:
         QMessageBox.about(self, APP_NAME,
-                          f"<b>{APP_NAME} {__version__}</b><br>Пульт для Unitree G1 в Isaac Sim:<br>"
+                          f"<b>{APP_NAME} {__version__}</b><br>Пульт для Unitree G1: Isaac Sim или настоящий робот.<br>"
                           "камера с YOLO, чат с Qwen, ручное управление.<br><br>"
                           f"Настройки: {self.studio.cfg.path}<br>Логи: {logs.log_dir()}")
 
@@ -222,6 +253,12 @@ class MainWindow(QMainWindow):
             ans = QMessageBox.question(self, "Выход", "Сим запущен из G1 Studio — при выходе он остановится. Выйти?\n\n"
                                        "(Чтобы сим жил дольше приложения, запускай sim_main.py в терминале — "
                                        "G1 Studio подключится к нему сама.)")
+            if ans != QMessageBox.Yes:
+                e.ignore()
+                return
+        elif self.studio.cfg.is_real:
+            ans = QMessageBox.question(self, "Выход", "Включён реальный G1 — при выходе приложение отправит "
+                                       "роботу нулевую скорость. Выйти?")
             if ans != QMessageBox.Yes:
                 e.ignore()
                 return

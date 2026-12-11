@@ -48,9 +48,12 @@ class StatusPanel(QGroupBox):
         form.addRow("Скорость сима:", speed_row)
 
     def update_status(self, st: dict, cfg) -> None:
+        real = st.get("real", cfg.is_real)
         connected = st["state_age"] < 1.0
-        # --- сим ---
-        if st["sim_running"]:
+        # --- среда ---
+        if real:
+            self.sim.set(GREY, "не используется — выбран реальный робот")
+        elif st["sim_running"]:
             if connected:
                 self.sim.set(GREEN, f"работает (запущен отсюда, {_dur(st['sim_uptime'])})")
             else:
@@ -64,6 +67,8 @@ class StatusPanel(QGroupBox):
         # --- связь ---
         if st["link_note"]:
             self.dds.set(RED if "dry" not in st["link_kind"] else GREY, st["link_note"])
+        elif st.get("link_error"):
+            self.dds.set(RED, f"{st['link_kind']}: {st['link_error']}")
         elif connected:
             self.dds.set(GREEN, f"{st['link_kind']}, rt/lowstate {st['state_rate']:.0f} Гц")
         else:
@@ -94,13 +99,17 @@ class StatusPanel(QGroupBox):
         what = {"plan": st["step"] or "выполняю план", "manual": "ручное управление", "idle": "стоит"}[st["mode"]]
         if moving or st["mode"] != "idle":
             what += f" · vx {vx:+.2f} vy {vy:+.2f} м/с, wz {math.degrees(wz):+.0f}°/с"
-        if h < 0.79:
+        if h < 0.79 and st.get("heights", True):
             what += f" · высота {h:.2f} м"
         self.robot.set(GREEN if st["mode"] != "idle" else GREY, what)
         # --- скорость сима ---
+        self._hint = None
+        if real:
+            self.speed.set(GREY, "— (реальный робот идёт в реальном времени)")
+            self.speed_btn.setVisible(False)
+            return
         est = st["sim_speed_est"]
         txt = f"{cfg.robot.sim_speed:.2f}× (в настройках)"
-        self._hint = None
         if est is not None:
             txt += f", по поворотам ~{est:.2f}×"
             if est < 0.75 and abs(est - cfg.robot.sim_speed) > 0.15:
