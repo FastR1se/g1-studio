@@ -9,6 +9,8 @@
   g1-studio sim             запустить сим в этом терминале (по настройкам); --print — только показать команду
   g1-studio bench           MuJoCo-стенд вместо Isaac Sim (нужен pip install mujoco)
   g1-studio --real doctor   проверить подключение к настоящему G1 (флаг — до команды)
+  g1-studio --real bridge   TCP-мост к G1: запускать на ПК рядом с роботом (сеть 192.168.123.x)
+  g1-studio --real --bridge 100.x.y.z   окно на ноутбуке: работа с G1 через мост по Tailscale
   g1-studio doctor          проверить, всё ли на месте
   g1-studio config          где файл настроек; --show — показать его
 """
@@ -38,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--sim", action="store_true", help="симулятор (перекрывает robot.mode)")
     p.add_argument("--interface", help="сетевой интерфейс DDS, например wlp2s0 (только на этот запуск)")
     p.add_argument("--domain", type=int, help="DDS domain, у реального G1 — 0 (только на этот запуск)")
+    p.add_argument("--bridge", metavar="HOST[:PORT]",
+                   help="подключиться к TCP-мосту G1 Studio на ПК рядом с роботом (для Tailscale)")
     p.add_argument("--camera-host", help="адрес камеры ZMQ: IP робота или 127.0.0.1 (только на этот запуск)")
     p.add_argument("--camera-port", type=int, help="порт камеры ZMQ (только на этот запуск)")
     p.add_argument("-v", "--verbose", action="store_true", help="подробный лог в терминал")
@@ -54,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--print", action="store_true", help="только показать команду")
     b = sub.add_parser("bench", help="MuJoCo-стенд вместо Isaac Sim")
     b.add_argument("rest", nargs=argparse.REMAINDER, help="аргументы стенда (--help — список)")
+    br = sub.add_parser("bridge", help="TCP-мост к настоящему G1 (запускать на ПК рядом с роботом)")
+    br.add_argument("--listen", help="адрес прослушивания (по умолчанию 0.0.0.0)")
+    br.add_argument("--port", type=int, help="порт TCP-моста (по умолчанию из настроек, 55556)")
     sub.add_parser("doctor", help="проверить установку")
     c = sub.add_parser("config", help="файл настроек")
     c.add_argument("--show", action="store_true", help="показать содержимое")
@@ -78,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "bench":
         from g1_studio import bench
         return bench.main(a.rest)
+    if cmd == "bridge":
+        from g1_studio.bridge import serve
+        return serve(cfg, a.listen, a.port)
     if cmd == "doctor":
         from g1_studio.doctor import run as doctor
         return doctor(cfg)
@@ -85,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         print(cfg.path)
         if a.show:
             overridden = a.real or a.sim or a.interface is not None or a.domain is not None \
-                or a.camera_host is not None or a.camera_port is not None
+                or a.bridge is not None or a.camera_host is not None or a.camera_port is not None
             print(cfg.to_toml() if overridden or not cfg.path.is_file()
                   else cfg.path.read_text(encoding="utf-8"))
         return 0
@@ -93,13 +103,32 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _apply_overrides(cfg: Config, a) -> None:
-    """Разовые перекрытия из командной строки (--real/--sim/--interface/--domain)."""
+    """Разовые перекрытия из командной строки (--real/--sim/--interface/--domain/--bridge)."""
     log = logging.getLogger("g1studio")
-    if a.real:
+    is_server = a.cmd == "bridge"
+    if a.bridge is not None:
+        value = a.bridge.strip()
+        if not value:
+            cfg.bridge.host = ""
+        else:
+            host, sep, port_s = value.rpartition(":")
+            if sep and host and port_s.isdigit():
+                port = int(port_s)
+                if not 1 <= port <= 65535:
+                    log.warning("Порт моста %s вне диапазона 1–65535 — оставляю %s", port, cfg.bridge.port)
+                else:
+                    cfg.bridge.port = port
+                cfg.bridge.host = host
+            else:
+                cfg.bridge.host = value
+    real_like = a.real or is_server or (bool(a.bridge) and bool(a.bridge.strip()) and not a.sim)
+    # Клиент на ноутбуке через мост локальный DDS/интерфейс не нужен.
+    via_bridge = not is_server and bool(cfg.bridge.host.strip())
+    if real_like:
         cfg.robot.mode = "real"
         if a.domain is None and cfg.dds.domain == 1:       # типичный сим-дефолт
             cfg.dds.domain = 0
-        if not cfg.dds.interface and a.interface is None:
+        if not via_bridge and not cfg.dds.interface and a.interface is None:
             from g1_studio.net import robot_interfaces
             found = robot_interfaces()
             if len(found) == 1:
@@ -123,7 +152,8 @@ def _apply_overrides(cfg: Config, a) -> None:
         cfg.dds.interface = a.interface
     if a.domain is not None:
         cfg.dds.domain = a.domain
-    if a.real and a.camera_host is None and cfg.camera.host.strip() in ("", "127.0.0.1", "localhost"):
+    if real_like and not is_server and a.camera_host is None \
+            and cfg.camera.host.strip() in ("", "127.0.0.1", "localhost"):
         cfg.camera.host = "192.168.123.164"           # штатный адрес G1; image server — на нём
         log.info("Реальный G1: камера — 192.168.123.164:%s (можно поменять --camera-host)", cfg.camera.port)
     if a.camera_host is not None:
@@ -132,7 +162,10 @@ def _apply_overrides(cfg: Config, a) -> None:
         cfg.camera.port = a.camera_port
     if cfg.is_real:
         from g1_studio.core.link import real_setup_notes
-        for note in real_setup_notes(cfg):
+        notes = real_setup_notes(cfg)
+        if is_server:                                      # мост камеру не использует
+            notes = [n for n in notes if not n.startswith("camera.")]
+        for note in notes:
             log.warning("реальный G1: %s", note)
 
 

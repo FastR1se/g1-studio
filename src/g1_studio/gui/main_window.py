@@ -238,8 +238,8 @@ class MainWindow(QMainWindow):
                                     "Перезапустить сейчас?") == QMessageBox.Yes:
                 self.restart_sim()
         if "app" in need:
-            QMessageBox.information(self, "Настройки", "Смена режима (сим/реальный робот), DDS domain или "
-                                    "интерфейса вступит в силу после перезапуска G1 Studio.")
+            QMessageBox.information(self, "Настройки", "Смена режима (сим/реальный робот), DDS domain/интерфейса "
+                                    "или адреса TCP-моста вступит в силу после перезапуска G1 Studio.")
 
     def about(self) -> None:
         QMessageBox.about(self, APP_NAME,

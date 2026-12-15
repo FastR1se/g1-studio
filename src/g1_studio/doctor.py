@@ -75,22 +75,29 @@ def _check_real(cfg, r: Report) -> None:
     from g1_studio.net import interfaces
 
     d, c = cfg.dds, cfg.camera
-    ips = interfaces()
-    listing = ", ".join(f"{name} ({ip or 'без IPv4'})" for name, ip in ips.items())
-    if not d.interface.strip():
-        r.line(FAIL, "не указан сетевой интерфейс DDS",
-               "Настройки → Связь (DDS) → Сетевой интерфейс. Есть: " + listing)
-    elif d.interface not in ips:
-        r.line(FAIL, f"интерфейса {d.interface} нет", "Есть: " + listing)
+    host = cfg.bridge.host.strip()
+    if host:
+        r.line(OK, f"TCP-мост: {host}:{cfg.bridge.port}",
+               "на ПК рядом с роботом должен быть запущен: g1-studio --real bridge")
+        r.line(OK, "DDS (domain 0, сеть 192.168.123.x) — на ПК рядом с роботом")
     else:
-        ip = ips[d.interface]
-        r.line(OK if ip else WARN, f"интерфейс {d.interface}: {ip or 'без IPv4'}",
-               "" if ip else "подключи кабель/ Wi-Fi к роботу")
-        if ip and not ip.startswith("192.168.123."):
-            r.line(WARN, f"{d.interface} {ip} — не похоже на сеть G1",
-                   "обычно робот 192.168.123.164, ПК — 192.168.123.222/24")
-    r.line(OK if d.domain == 0 else WARN, f"DDS domain {d.domain}",
-           "" if d.domain == 0 else "у настоящего G1 domain 0")
+        ips = interfaces()
+        listing = ", ".join(f"{name} ({ip or 'без IPv4'})" for name, ip in ips.items())
+        if not d.interface.strip():
+            r.line(FAIL, "не указан сетевой интерфейс DDS",
+                   "Настройки → Связь (DDS) → Сетевой интерфейс. Есть: " + listing)
+        elif d.interface not in ips:
+            r.line(FAIL, f"интерфейса {d.interface} нет", "Есть: " + listing)
+        else:
+            ip = ips[d.interface]
+            r.line(OK if ip else WARN, f"интерфейс {d.interface}: {ip or 'без IPv4'}",
+                   "" if ip else "подключи кабель/ Wi-Fi к роботу")
+            if ip and not ip.startswith("192.168.123."):
+                r.line(WARN, f"{d.interface} {ip} — не похоже на сеть G1",
+                       "обычно робот 192.168.123.164, ПК — 192.168.123.222/24; "
+                       "если робот за Tailscale — укажи --bridge HOST")
+        r.line(OK if d.domain == 0 else WARN, f"DDS domain {d.domain}",
+               "" if d.domain == 0 else "у настоящего G1 domain 0")
     order = quat_order_for(d.quat_order, real=True)
     r.line(OK, f"порядок кватерниона IMU: {order}")
     if c.enabled:
@@ -130,8 +137,12 @@ def run(cfg) -> int:
 
     from g1_studio.core.link import dds_available
     ok, why = dds_available()
-    r.line(OK if ok else FAIL, f"unitree_sdk2py {_ver('unitree_sdk2py') or ''} + cyclonedds {_ver('cyclonedds') or ''}"
-           if ok else why, "" if ok else "bash scripts/setup_studio.sh")
+    if ok:
+        r.line(OK, f"unitree_sdk2py {_ver('unitree_sdk2py') or ''} + cyclonedds {_ver('cyclonedds') or ''}")
+    elif cfg.is_real and cfg.bridge.host.strip():
+        r.line(OK, "unitree_sdk2py/cyclonedds не нужны: G1 через TCP-мост")
+    else:
+        r.line(FAIL, why, "bash scripts/setup_studio.sh")
 
     from g1_studio.vision.stream import find_model, model_dirs
     m = find_model(cfg.yolo.model)
@@ -159,7 +170,24 @@ def run(cfg) -> int:
 
     print("\nПрямо сейчас")
     if cfg.is_real:
-        if ok:
+        bridge_host = cfg.bridge.host.strip()
+        if bridge_host:
+            from g1_studio.bridge import BridgeLink
+            try:
+                link = BridgeLink(bridge_host, cfg.bridge.port)
+                r.line(OK, f"мост подключён ({link.kind})")
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 3 and link.yaw() is None:
+                    time.sleep(0.05)
+                y = link.yaw()
+                r.line(OK if y is not None else WARN,
+                       f"rt/lowstate идёт через мост, курс {y * 57.3:+.0f}°" if y is not None
+                       else "через мост нет rt/lowstate: робот включён и в сети на ПК у робота?")
+                link.close()
+            except Exception as e:
+                r.line(FAIL, f"мост {bridge_host}:{cfg.bridge.port}: {e}",
+                       "на ПК рядом с роботом запусти: g1-studio --real bridge")
+        elif ok:
             from g1_studio.core.link import RealLink
             try:
                 link = RealLink(cfg.dds.domain, cfg.dds.interface or None, cfg.dds.quat_order)

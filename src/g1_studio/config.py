@@ -66,6 +66,14 @@ class DdsCfg:
 
 
 @dataclass
+class BridgeCfg:
+    host: str = F("", "TCP-мост к роботу (хост)", "пусто — напрямую по DDS. Для работы через Tailscale запусти "
+                  "на ПК рядом с роботом `g1-studio --real bridge` и укажи его Tailscale-адрес, "
+                  "например 100.75.101.85", restart="app")
+    port: int = F(55556, "Порт TCP-моста", minimum=1, maximum=65535, restart="app")
+
+
+@dataclass
 class CameraCfg:
     enabled: bool = F(True, "Камера включена")
     host: str = F("127.0.0.1", "Адрес камеры (ZMQ)", "сим — 127.0.0.1; реальный G1 — IP робота, обычно "
@@ -117,6 +125,7 @@ class UiCfg:
 SECTIONS = {
     "sim": ("Симулятор", SimCfg),
     "dds": ("Связь (DDS)", DdsCfg),
+    "bridge": ("Мост (Tailscale)", BridgeCfg),
     "camera": ("Камера", CameraCfg),
     "yolo": ("YOLO", YoloCfg),
     "qwen": ("Qwen", QwenCfg),
@@ -129,6 +138,7 @@ SECTIONS = {
 class Config:
     sim: SimCfg = field(default_factory=SimCfg)
     dds: DdsCfg = field(default_factory=DdsCfg)
+    bridge: BridgeCfg = field(default_factory=BridgeCfg)
     camera: CameraCfg = field(default_factory=CameraCfg)
     yolo: YoloCfg = field(default_factory=YoloCfg)
     qwen: QwenCfg = field(default_factory=QwenCfg)

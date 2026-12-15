@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from g1_studio.bridge import BridgeLink
 from g1_studio.config import Config, restart_needed
 from g1_studio.core.controller import Controller
 from g1_studio.core.link import DryLink, LinkUnavailable, RealLink, SimLink, real_setup_notes
@@ -97,10 +98,16 @@ class Studio:
         try:
             d = self.cfg.dds
             if self.cfg.is_real:
-                self.link = RealLink(d.domain, d.interface or None, d.quat_order)
-                self.link_note = ""
-                log.info("DDS: реальный G1, domain %s, интерфейс %s, жду rt/lowstate",
-                         self.link.domain, d.interface or "по умолчанию")
+                host = self.cfg.bridge.host.strip()
+                if host:
+                    self.link = BridgeLink(host, self.cfg.bridge.port)
+                    self.link_note = ""
+                    log.info("G1 через TCP-мост %s:%s, жду rt/lowstate", host, self.cfg.bridge.port)
+                else:
+                    self.link = RealLink(d.domain, d.interface or None, d.quat_order)
+                    self.link_note = ""
+                    log.info("DDS: реальный G1, domain %s, интерфейс %s, жду rt/lowstate",
+                             self.link.domain, d.interface or "по умолчанию")
                 for note in real_setup_notes(self.cfg):
                     log.warning("реальный G1: %s", note)
             else:

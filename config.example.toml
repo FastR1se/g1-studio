@@ -38,6 +38,13 @@ interface = ""
 # Порядок кватерниона IMU. auto — по типу подключения (сим xyzw, реальный G1 wxyz) [auto | xyzw | wxyz]
 quat_order = "auto"
 
+# --- Мост (Tailscale) ---
+[bridge]
+# TCP-мост к роботу (хост). пусто — напрямую по DDS. Для работы через Tailscale запусти на ПК рядом с роботом `g1-studio --real bridge` и укажи его Tailscale-адрес, например 100.75.101.85
+host = ""
+# Порт TCP-моста
+port = 55556
+
 # --- Камера ---
 [camera]
 # Камера включена

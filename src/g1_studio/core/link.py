@@ -83,11 +83,13 @@ def _init_factory(domain: int, interface: str | None = None) -> int:
 def real_setup_notes(cfg) -> list[str]:
     """Что поправить в настройках для реального G1 (для окна, doctor и лога)."""
     d, c = cfg.dds, cfg.camera
+    via_bridge = bool(getattr(cfg, "bridge", None) and cfg.bridge.host.strip())
     notes = []
-    if d.domain != 0:
-        notes.append("dds.domain = 0 — у настоящего G1 domain 0")
-    if not d.interface.strip():
-        notes.append("dds.interface — сетевой интерфейс, смотрящий в сеть робота (например wlp2s0)")
+    if not via_bridge:
+        if d.domain != 0:
+            notes.append("dds.domain = 0 — у настоящего G1 domain 0")
+        if not d.interface.strip():
+            notes.append("dds.interface — сетевой интерфейс, смотрящий в сеть робота (например wlp2s0)")
     if d.quat_order == "xyzw":
         notes.append("dds.quat_order = auto — реальный G1 отдаёт wxyz")
     if c.enabled and c.host.strip() in ("", "127.0.0.1", "localhost"):
